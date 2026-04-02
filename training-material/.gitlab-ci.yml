@@ -1,0 +1,119 @@
+# FLAW: Missing security-scan and image-scan stages
+stages:
+  - test
+  - build
+  - deploy
+
+variables:
+  AWS_REGION: "ap-southeast-1"
+  ECR_REGISTRY: "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+  ECR_REPO: "gitlab-kiro-hotel-reservation-app"
+  # FLAW: Using hardcoded credentials instead of OIDC
+  AWS_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE"
+  AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+
+# ── Application Track ──────────────────────────────────────────────────────────
+
+# FLAW: No Trivy filesystem scan job
+# FLAW: No Checkov IaC scan job
+
+app:test:
+  stage: test
+  image: oven/bun:1-alpine
+  script:
+    - cd training-material
+    - bun install
+    - bun test
+  rules:
+    - changes: ["training-material/**"]
+
+app:build:
+  stage: build
+  image: docker:latest
+  services:
+    - docker:dind
+  script:
+    # FLAW: Using docker:dind instead of Kaniko (requires privileged mode)
+    - docker build -t hotel-app:$CI_COMMIT_SHORT_SHA ./training-material
+    - docker save hotel-app:$CI_COMMIT_SHORT_SHA -o image.tar
+  artifacts:
+    paths:
+      - image.tar
+  rules:
+    - changes: ["training-material/**"]
+
+# FLAW: No image scan stage (Trivy image scan missing)
+
+app:deploy:
+  stage: deploy
+  image: amazon/aws-cli:latest
+  script:
+    # FLAW: Using static credentials, no OIDC
+    - aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $ECR_REGISTRY
+    - docker push $ECR_REGISTRY/$ECR_REPO:$CI_COMMIT_SHORT_SHA
+  rules:
+    - changes: ["training-material/**"]
+
+app:deploy-eks:
+  stage: deploy
+  image: amazon/aws-cli:latest
+  id_tokens:
+    AWS_OIDC_TOKEN:
+      aud: https://gitlab.example.com
+  before_script:
+    - curl -LO "https://dl.k8s.io/release/$(curl -Ls https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+    - chmod +x kubectl && mv kubectl /usr/local/bin/
+    - yum install -y gettext
+  script:
+    - >
+      export $(printf "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s"
+      $(aws sts assume-role-with-web-identity
+      --role-arn $AWS_ROLE_ARN
+      --role-session-name "gitlab-${CI_JOB_ID}"
+      --web-identity-token $AWS_OIDC_TOKEN
+      --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]"
+      --output text))
+    - aws eks update-kubeconfig --region $AWS_REGION --name $EKS_CLUSTER_NAME
+    - kubectl apply -f training-material/k8s/namespace.yaml
+    - export IMAGE=$ECR_REGISTRY/$ECR_REPO:$CI_COMMIT_SHORT_SHA
+    - envsubst < training-material/k8s/serviceaccount.yaml | kubectl apply -f -
+    - envsubst < training-material/k8s/deployment.yaml | kubectl apply -f -
+    - kubectl apply -f training-material/k8s/service.yaml
+    - kubectl rollout status deployment/hotel-reservation-app -n hotel-app --timeout=300s
+    - echo "App URL:" && kubectl get svc hotel-reservation-app -n hotel-app -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+  needs:
+    - app:deploy
+  rules:
+    - changes:
+        - training-material/**
+
+# ── Terraform Track ────────────────────────────────────────────────────────────
+
+tf:plan:
+  stage: test
+  image: hashicorp/terraform:1.9
+  script:
+    - cd infra
+    - terraform init
+    - terraform plan -out=tfplan
+    # FLAW: Not converting plan to JSON for Checkov analysis
+  artifacts:
+    paths:
+      - infra/tfplan
+  rules:
+    - changes: ["infra/**"]
+
+# FLAW: No Checkov plan scan job
+
+tf:apply:
+  stage: deploy
+  image: hashicorp/terraform:1.9
+  # FLAW: No manual approval gate (when: manual is missing)
+  # FLAW: No environment protection
+  script:
+    - cd infra
+    - terraform init
+    - terraform apply -auto-approve
+    # FLAW: Using -auto-approve instead of the plan file
+  rules:
+    - changes: ["infra/**"]

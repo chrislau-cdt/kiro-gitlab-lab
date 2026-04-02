@@ -1,0 +1,17 @@
+# deps
+node_modules/
+
+# terraform
+.terraform/
+*.tfstate
+*.tfstate.backup
+*.tfplan
+.terraform.lock.hcl
+
+# build
+dist/
+image.tar
+
+# environment
+.env
+.env.*

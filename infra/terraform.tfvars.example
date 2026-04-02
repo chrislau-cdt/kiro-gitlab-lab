@@ -1,0 +1,12 @@
+aws_region           = "ap-southeast-1"
+project_name         = "gitlab-kiro"
+environment          = "dev"
+vpc_cidr             = "10.1.0.0/16"
+availability_zones   = ["ap-southeast-1a", "ap-southeast-1b"]
+public_subnet_cidrs  = ["10.1.1.0/24", "10.1.2.0/24"]
+private_subnet_cidrs = ["10.1.3.0/24", "10.1.4.0/24"]
+gitlab_instance_type = "t3.large"
+gitlab_key_pair_name = "my-gitlab-key"
+gitlab_volume_size   = 50
+eks_cluster_version  = "1.35"
+gitlab_url           = "https://gitlab.example.com"

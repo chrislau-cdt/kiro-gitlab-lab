@@ -1,0 +1,173 @@
+stages:
+  - security-scan
+  - test
+  - build
+  - image-scan
+  - deploy
+
+variables:
+  AWS_REGION: "ap-southeast-1"
+  ECR_REGISTRY: "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+  ECR_REPO: "gitlab-kiro-hotel-reservation-app"
+
+# ── Application Track ──────────────────────────────────────────────────────────
+
+app:trivy-scan:
+  stage: security-scan
+  image: aquasec/trivy:latest
+  script:
+    - trivy fs --exit-code 1 --severity CRITICAL,HIGH
+      --format json --output trivy-app-results.json .
+    - trivy fs --severity CRITICAL,HIGH
+      --format template --template "@contrib/junit.tpl"
+      --output trivy-app.xml .
+  artifacts:
+    reports:
+      junit: trivy-app.xml
+    paths:
+      - trivy-app-results.json
+  rules:
+    - changes: ["working-sample/**"]
+
+app:test:
+  stage: test
+  image: oven/bun:1-alpine
+  script:
+    - cd working-sample
+    - bun install
+    - bun test
+  rules:
+    - changes: ["working-sample/**"]
+
+app:build:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:latest
+    entrypoint: [""]
+  script:
+    - /kaniko/executor
+      --context $CI_PROJECT_DIR/working-sample
+      --dockerfile $CI_PROJECT_DIR/working-sample/Dockerfile
+      --destination $ECR_REGISTRY/$ECR_REPO:$CI_COMMIT_SHORT_SHA
+      --destination $ECR_REGISTRY/$ECR_REPO:latest
+      --tar-path image.tar
+      --no-push
+  artifacts:
+    paths:
+      - image.tar
+  rules:
+    - changes: ["working-sample/**"]
+
+app:image-scan:
+  stage: image-scan
+  image: aquasec/trivy:latest
+  script:
+    - trivy image --input image.tar
+      --exit-code 1 --severity CRITICAL,HIGH
+      --format json --output trivy-image-results.json
+    - trivy image --input image.tar
+      --format spdx-json --output sbom.json
+  artifacts:
+    paths:
+      - trivy-image-results.json
+      - sbom.json
+  rules:
+    - changes: ["working-sample/**"]
+
+app:push-ecr:
+  stage: deploy
+  image: amazon/aws-cli:latest
+  id_tokens:
+    AWS_OIDC_TOKEN:
+      aud: https://gitlab.example.com
+  script:
+    - >
+      export $(printf "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s"
+      $(aws sts assume-role-with-web-identity
+      --role-arn $AWS_ROLE_ARN
+      --role-session-name "gitlab-${CI_JOB_ID}"
+      --web-identity-token $AWS_OIDC_TOKEN
+      --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]"
+      --output text))
+    - aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $ECR_REGISTRY
+    - docker push $ECR_REGISTRY/$ECR_REPO:$CI_COMMIT_SHORT_SHA
+    - docker push $ECR_REGISTRY/$ECR_REPO:latest
+  rules:
+    - changes: ["working-sample/**"]
+
+# ── Terraform Track ────────────────────────────────────────────────────────────
+
+tf:checkov-scan:
+  stage: security-scan
+  image: bridgecrew/checkov:latest
+  script:
+    - checkov -d ./infra --framework terraform
+      --output cli --output json
+      --output-file-path .
+  artifacts:
+    paths:
+      - results_json.json
+  rules:
+    - changes: ["infra/**"]
+
+tf:plan:
+  stage: test
+  image: hashicorp/terraform:1.9
+  id_tokens:
+    AWS_OIDC_TOKEN:
+      aud: https://gitlab.example.com
+  script:
+    - >
+      export $(printf "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s"
+      $(aws sts assume-role-with-web-identity
+      --role-arn $AWS_ROLE_ARN
+      --role-session-name "gitlab-${CI_JOB_ID}"
+      --web-identity-token $AWS_OIDC_TOKEN
+      --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]"
+      --output text))
+    - cd infra
+    - terraform init
+    - terraform plan -out=tfplan
+    - terraform show -json tfplan > plan.json
+  artifacts:
+    paths:
+      - infra/tfplan
+      - infra/plan.json
+  rules:
+    - changes: ["infra/**"]
+
+tf:plan-scan:
+  stage: build
+  image: bridgecrew/checkov:latest
+  script:
+    - checkov -f infra/plan.json --framework terraform_plan
+      --output cli --output json
+      --output-file-path .
+  artifacts:
+    paths:
+      - results_json.json
+  rules:
+    - changes: ["infra/**"]
+
+tf:apply:
+  stage: deploy
+  image: hashicorp/terraform:1.9
+  when: manual
+  environment: production
+  id_tokens:
+    AWS_OIDC_TOKEN:
+      aud: https://gitlab.example.com
+  script:
+    - >
+      export $(printf "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s"
+      $(aws sts assume-role-with-web-identity
+      --role-arn $AWS_ROLE_ARN
+      --role-session-name "gitlab-${CI_JOB_ID}"
+      --web-identity-token $AWS_OIDC_TOKEN
+      --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]"
+      --output text))
+    - cd infra
+    - terraform init
+    - terraform apply tfplan
+  rules:
+    - changes: ["infra/**"]
