@@ -5,7 +5,7 @@ This guide walks you through deploying the `infra/` Terraform configuration to y
 > **Automated setup available:** You can skip this entire module by running the setup script from the repo root:
 >
 > ```bash
-> git clone https://github.com/orangdong/gitlab-kiro-integration.git && cd gitlab-kiro-integration && bash setup.sh
+> git clone https://github.com/chrislau-cdt/kiro-gitlab-lab.git && cd kiro-gitlab-lab && bash setup.sh
 > ```
 >
 > The script automates all steps below — Terraform deploy, GitLab SSL, OIDC configuration, project creation, CI/CD variables, and initial code push. The only input required is a GitLab root password. Once complete, proceed directly to **Module 1**.

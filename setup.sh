@@ -159,18 +159,43 @@ info "SSL configured"
 # ─── Set GitLab root password ────────────────────────────────────────────────
 step "Setting GitLab root password"
 
-# Escape single quotes in password for Ruby string
-ESCAPED_PASSWORD=$(printf '%s' "$GITLAB_ROOT_PASSWORD" | sed "s/'/\\\\'/g")
+PASSWORD_SET=false
+for attempt in 1 2 3; do
+  ESCAPED_PASSWORD=$(printf '%s' "$GITLAB_ROOT_PASSWORD" | sed "s/'/\\\\'/g")
 
-ssh $SSH_OPTS ec2-user@"$GITLAB_IP" bash <<REMOTE_PASS
-  sudo docker exec gitlab gitlab-rails runner "
-    user = User.find_by(username: 'root')
-    user.password = '${ESCAPED_PASSWORD}'
-    user.password_confirmation = '${ESCAPED_PASSWORD}'
-    user.save!
-  " 2>/dev/null
+  RESULT=$(ssh $SSH_OPTS ec2-user@"$GITLAB_IP" bash <<REMOTE_PASS 2>&1
+    sudo docker exec gitlab gitlab-rails runner "
+      user = User.find_by(username: 'root')
+      user.password = '${ESCAPED_PASSWORD}'
+      user.password_confirmation = '${ESCAPED_PASSWORD}'
+      user.save!
+    "
 REMOTE_PASS
-info "Root password set"
+  )
+
+  if [ $? -eq 0 ]; then
+    PASSWORD_SET=true
+    info "Root password set"
+    break
+  else
+    warn "Password rejected by GitLab (attempt $attempt/3)"
+    if [ "$attempt" -lt 3 ]; then
+      echo "  GitLab requires a strong password (avoid common words like 'password')."
+      read -rsp "  Enter a different password (min 8 chars): " GITLAB_ROOT_PASSWORD
+      echo ""
+      if [ ${#GITLAB_ROOT_PASSWORD} -lt 8 ]; then
+        warn "Password too short, try again"
+        continue
+      fi
+    fi
+  fi
+done
+
+if [ "$PASSWORD_SET" != "true" ]; then
+  err "Failed to set GitLab password after 3 attempts. You can reset it manually later:
+  ssh -i ${KEY_NAME}.pem ec2-user@${GITLAB_IP}
+  sudo docker exec gitlab gitlab-rails runner \"user = User.find_by(username: 'root'); user.password = 'YourNewPass123'; user.password_confirmation = 'YourNewPass123'; user.save!\""
+fi
 
 # Wait for HTTPS
 for i in $(seq 1 30); do
